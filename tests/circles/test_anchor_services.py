@@ -17,6 +17,7 @@ from core.circles.anchor_services import (
     calculate_time_remaining,
     create_anchor,
     get_active_anchor,
+    get_anchor_by_date,
     get_anchor_history,
     invalidate_active_anchor_cache,
 )
@@ -144,6 +145,32 @@ class TestAnchorHistory(TestCase):
         """Should respect the limit parameter"""
         anchors = get_anchor_history(str(self.circle.id), limit=2, viewer_id=str(self.admin.id))
         self.assertEqual(len(anchors), 2)
+
+    def test_expired_status_anchors_still_appear_within_window(self):
+        """Expired anchors (anchor_status='expired') must still surface in
+        history and by-date lookups for the 5-day post-expiry display window."""
+        now = timezone.now()
+        expired = Anchor.objects.create(
+            circle=self.circle,
+            created_by=self.admin,
+            anchor_type="bible_verse",
+            title="Expired but visible",
+            scripture_book="Psalms",
+            anchor_status="expired",
+            published_at=now - timedelta(days=2),
+            expires_at=now - timedelta(days=1),
+        )
+
+        history = get_anchor_history(str(self.circle.id), viewer_id=str(self.admin.id))
+        self.assertIn(expired.id, [a.id for a in history])
+
+        by_date = get_anchor_by_date(
+            str(self.circle.id),
+            (now - timedelta(days=2)).date(),
+            viewer_id=str(self.admin.id),
+        )
+        self.assertIsNotNone(by_date)
+        self.assertEqual(by_date.id, expired.id)
 
 
 @pytest.mark.django_db

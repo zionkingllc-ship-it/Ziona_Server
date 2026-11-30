@@ -334,11 +334,16 @@ class PasswordService:
                 code="USER_NOT_FOUND",
             ) from None
 
-        if not user.check_password(current_password):
-            raise AuthenticationError(
-                "Current password is incorrect.",
-                code="CURRENT_PASSWORD_INCORRECT",
-            )
+        if user.has_usable_password():
+            # Password-based account: the current password must be supplied and
+            # must match.
+            if not current_password or not user.check_password(current_password):
+                raise AuthenticationError(
+                    "Current password is incorrect.",
+                    code="CURRENT_PASSWORD_INCORRECT",
+                )
+        # OAuth-only account (e.g. Google sign-in) with no password yet: skip the
+        # current-password check so the user can set their first password here.
 
         validate_password(new_password)
 

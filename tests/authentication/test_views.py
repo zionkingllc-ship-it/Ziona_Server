@@ -1,6 +1,7 @@
 import json
 from unittest.mock import patch
 
+import pytest
 from django.test import Client
 from django.utils import timezone
 
@@ -216,6 +217,12 @@ class TestLogoutEndpoint:
 
 class TestChangePasswordEndpoint:
     """Test POST /api/auth/change-password."""
+
+    @pytest.fixture(autouse=True)
+    def _default_no_otp(self, settings):
+        # These REST cases predate the always-on OTP step; keep them focused on
+        # the current-password behavior.
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
 
     def test_change_password_success(self, api_client: Client, authenticated_user):
         """Authenticated users can change password through REST."""

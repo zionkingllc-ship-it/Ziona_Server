@@ -102,7 +102,7 @@ def get_anchor_by_date(circle_id: str, date, viewer_id: str | None = None) -> An
 
     queryset = Anchor.objects.filter(
         circle_id=circle_id,
-        anchor_status="posted",
+        anchor_status__in=["posted", "expired"],
         published_at__date=date,
         deleted_at__isnull=True,
     ).select_related("created_by", "circle")
@@ -126,7 +126,7 @@ def get_anchor_by_id(anchor_id: str, viewer_id: str | None = None) -> Anchor:
 
     queryset = Anchor.objects.select_related("created_by", "circle").filter(
         id=anchor_id,
-        anchor_status="posted",
+        anchor_status__in=["posted", "expired"],
         deleted_at__isnull=True,
     )
     queryset = exclude_hidden_circle_content(queryset, viewer_id, target_type="anchor")
@@ -164,7 +164,9 @@ def get_anchor_history(
     queryset = (
         Anchor.objects.filter(
             circle_id=circle_id,
-            anchor_status="posted",
+            # Expired anchors keep anchor_status="expired" (set by expire_anchor)
+            # but must still appear in history for the 5-day post-expiry window.
+            anchor_status__in=["posted", "expired"],
             deleted_at__isnull=True,
         )
         .select_related("created_by", "circle")

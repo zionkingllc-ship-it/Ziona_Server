@@ -572,7 +572,8 @@ def test_graphql_add_password_uses_auth_service_flow():
 
 
 @pytest.mark.django_db
-def test_graphql_change_password_uses_auth_service_flow():
+def test_graphql_change_password_uses_auth_service_flow(settings):
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
     user = User.objects.create_user(
         email="graphql-change@example.com",
         username="graphqlchange",

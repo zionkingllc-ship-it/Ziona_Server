@@ -71,6 +71,12 @@ class TestAddPassword:
 class TestChangePassword:
     """Tests for PasswordService.change_password."""
 
+    @pytest.fixture(autouse=True)
+    def _default_no_otp(self, settings):
+        # Existing cases assume the OTP step is off; individual tests that need
+        # it opt in by setting the flag True.
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
+
     def test_change_password_success(self, email_user):
         result = PasswordService.change_password(
             user_id=str(email_user.id),
@@ -82,6 +88,30 @@ class TestChangePassword:
 
         email_user.refresh_from_db()
         assert email_user.check_password("NewPass456!") is True
+
+    def test_oauth_user_can_set_first_password_without_current(self, oauth_user):
+        """Google/OAuth users (no password) can set a first password without a
+        current password."""
+        result = PasswordService.change_password(
+            user_id=str(oauth_user.id),
+            current_password="",
+            new_password="FirstPass123!",
+        )
+        assert result["message"] == "Password changed successfully."
+        oauth_user.refresh_from_db()
+        assert oauth_user.check_password("FirstPass123!") is True
+
+    def test_oauth_user_change_requires_otp_when_flag_enabled(
+        self, settings, oauth_user
+    ):
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        with pytest.raises(AuthenticationError) as exc_info:
+            PasswordService.change_password(
+                user_id=str(oauth_user.id),
+                current_password="",
+                new_password="FirstPass123!",
+            )
+        assert exc_info.value.code == "OTP_REQUIRED"
 
     def test_optional_otp_is_ignored_when_flag_disabled(self, settings, email_user):
         settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
@@ -258,6 +288,10 @@ class TestChangePassword:
 
 class TestOAuthToPasswordFlow:
     """Integration test: OAuth user adds password then uses it."""
+
+    @pytest.fixture(autouse=True)
+    def _default_no_otp(self, settings):
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
 
     def test_full_flow(self, oauth_user):
         assert oauth_user.has_usable_password() is False

@@ -89,6 +89,7 @@ class AuthenticatedUserType:
     location: str
     created_at: str
     is_early_supporter: bool = strawberry.field(name="isEarlySupporter", default=False)
+    has_password: bool = strawberry.field(name="hasPassword")
 
     @classmethod
     def from_model(cls, user: User) -> "AuthenticatedUserType":
@@ -108,6 +109,7 @@ class AuthenticatedUserType:
             location=user.location,
             created_at=user.created_at.isoformat(),
             is_early_supporter=_user_is_early_supporter(user),
+            has_password=user.has_usable_password(),
         )
 
     @classmethod

@@ -78,6 +78,9 @@ def build_user_dict(user: Any) -> dict:
         "username": user.username,
         "role": user.role,
         "isEmailVerified": user.is_email_verified,
+        # Lets the client distinguish OAuth-only accounts (no password yet)
+        # from email/password accounts without an extra /auth/me round-trip.
+        "hasPassword": user.has_usable_password(),
     }
 
 

@@ -60,6 +60,7 @@ class GoogleOAuthView(BaseAuthView):
                     "username": result["user"].username,
                     "role": result["user"].role,
                     "isEmailVerified": result["user"].is_email_verified,
+                    "hasPassword": result["user"].has_usable_password(),
                     "needsUsernameSelection": getattr(
                         result["user"], "needs_username_selection", False
                     ),
@@ -138,6 +139,7 @@ class AppleOAuthView(BaseAuthView):
                     "username": result["user"].username,
                     "role": result["user"].role,
                     "isEmailVerified": result["user"].is_email_verified,
+                    "hasPassword": result["user"].has_usable_password(),
                     "needsUsernameSelection": getattr(
                         result["user"], "needs_username_selection", False
                     ),
