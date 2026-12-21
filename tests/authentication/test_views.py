@@ -1,6 +1,7 @@
 import json
 from unittest.mock import patch
 
+import pytest
 from django.test import Client
 from django.utils import timezone
 
@@ -217,9 +218,21 @@ class TestLogoutEndpoint:
 class TestChangePasswordEndpoint:
     """Test POST /api/auth/change-password."""
 
-    def test_change_password_success(self, api_client: Client, authenticated_user):
-        """Authenticated users can change password through REST."""
+    @pytest.fixture(autouse=True)
+    def _default_no_otp(self, settings):
+        # These REST cases predate the always-on OTP step; keep them focused on
+        # the current-password behavior.
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
+
+    def test_change_password_success(self, api_client: Client, authenticated_user, settings):
+        """Authenticated users can change password through REST with OTP enabled."""
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        uid = authenticated_user["user"].id
+        get_redis_connection("default").setex(f"otp:password_change:{uid}", 60, "456321")
         payload = {
+            "otpCode": "456321",
             "currentPassword": "TestPass123!",  # pragma: allowlist secret
             "newPassword": "NewPass456!",  # pragma: allowlist secret
         }
@@ -281,6 +294,47 @@ class TestChangePasswordEndpoint:
         body = response.json()
         assert body["success"] is False
         assert body["error"]["code"] == "CURRENT_PASSWORD_INCORRECT"
+
+    @pytest.mark.parametrize("otp_field", ["otpCode", "otp_code"])
+    def test_rest_first_password_requires_valid_email_code(
+        self, api_client, authenticated_user, settings, otp_field
+    ):
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        user = authenticated_user["user"]
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+        redis = get_redis_connection("default")
+        key = f"otp:password_change:{user.id}"
+        redis.setex(key, 600, "001234")
+        from secrets import token_hex
+
+        payload = {"newPassword": token_hex(6) + "A1!"}
+
+        def submit():
+            return api_client.post(
+                "/api/auth/change-password",
+                data=json.dumps(payload),
+                content_type="application/json",
+                HTTP_AUTHORIZATION="Bearer " + authenticated_user["access_token"],
+            )
+
+        for code, error in [(None, "OTP_REQUIRED"), ("991234", "INVALID_OTP")]:
+            payload[otp_field] = code
+            response = submit()
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == error
+            user.refresh_from_db()
+            assert not user.has_usable_password()
+            assert redis.get(key) == b"001234"
+
+        payload[otp_field] = "001234"
+        assert submit().status_code == 200
+        assert redis.get(key) is None
+        user.refresh_from_db()
+        assert user.check_password(payload["newPassword"])
+        assert submit().status_code == 401
 
 
 class TestSuggestUsernamesEndpoint:

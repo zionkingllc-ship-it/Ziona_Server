@@ -204,6 +204,13 @@ class _FakeRedis:
         return len(removed_keys)
 
     def eval(self, script, numkeys, *args):
+        if numkeys == 1 and len(args) == 2 and 'redis.call("DEL", KEYS[1])' in script:
+            # Password-change OTP compare-and-delete.
+            key, expected = args
+            if self.get(key) != self._bytes(expected):
+                return 0
+            return self.delete(key)
+
         if numkeys == 1:
             key, now, window, max_requests, member = args
             key = self._key(key)

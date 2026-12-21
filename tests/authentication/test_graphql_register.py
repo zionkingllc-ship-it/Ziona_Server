@@ -521,7 +521,11 @@ def test_graphql_finalize_username_uses_auth_service_and_exposes_flag():
 
 
 @pytest.mark.django_db
-def test_graphql_add_password_uses_auth_service_flow():
+@pytest.mark.parametrize("field", ["addPassword", "changePassword"])
+def test_graphql_add_password_uses_auth_service_flow(settings, field):
+    from django_redis import get_redis_connection
+
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
     user = User.objects.create(
         email="graphql-oauth@example.com",
         username="graphqloauth",
@@ -533,24 +537,23 @@ def test_graphql_add_password_uses_auth_service_flow():
 
     access_token = TokenService.generate_access_token(str(user.id), user.role)
     client = Client()
-
+    otp = "681043"
+    get_redis_connection("default").setex(f"otp:password_change:{user.id}", 60, otp)
+    argument = "password" if field == "addPassword" else "newPassword"
+    extra = "user { email hasPassword }" if field == "addPassword" else "signedOutDevices"
     response = client.post(
         "/graphql/",
         data=json.dumps(
             {
-                "query": """
-                    mutation AddPassword($password: String!) {
-                      addPassword(password: $password) {
-                        success
-                        message
-                        errorCode
-                        user {
-                          email
-                        }
-                      }
-                    }
+                "query": f"""
+                    mutation AddPassword($password: String!, $otp: String!) {{
+                      {field}({argument}: $password, otpCode: $otp) {{
+                        success message errorCode {extra}
+                      }}
+                    }}
                 """,
                 "variables": {
+                    "otp": otp,
                     "password": "FreshSecureP@ss1",  # pragma: allowlist secret
                 },
             }
@@ -562,17 +565,19 @@ def test_graphql_add_password_uses_auth_service_flow():
     payload = response.json()
 
     assert "errors" not in payload
-    result = payload["data"]["addPassword"]
+    result = payload["data"][field]
     assert result["success"] is True
     assert result["errorCode"] is None
-    assert result["user"]["email"] == user.email
+    if field == "addPassword":
+        assert result["user"] == {"email": user.email, "hasPassword": True}
 
     user.refresh_from_db()
     assert user.check_password("FreshSecureP@ss1") is True
 
 
 @pytest.mark.django_db
-def test_graphql_change_password_uses_auth_service_flow():
+def test_graphql_change_password_uses_auth_service_flow(settings):
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
     user = User.objects.create_user(
         email="graphql-change@example.com",
         username="graphqlchange",
@@ -698,3 +703,46 @@ def test_graphql_request_password_change_otp_sends_code(mock_email):
     assert result["resendAfter"] == 30
     assert result["errorCode"] is None
     mock_email.assert_called_once()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["addPassword", "changePassword"])
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [(None, "OTP_REQUIRED"), ("000000", "INVALID_OTP"), ("123456", "OTP_EXPIRED")],
+)
+def test_graphql_first_password_rejects_unverified_requests(
+    authenticated_user, settings, field, code, expected
+):
+    from django_redis import get_redis_connection
+
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+    user = authenticated_user["user"]
+    user.set_unusable_password()
+    user.save(update_fields=["password"])
+    key = f"otp:password_change:{user.id}"
+    redis = get_redis_connection("default")
+    if expected != "OTP_EXPIRED":
+        redis.setex(key, 60, "123456")
+    argument = "password" if field == "addPassword" else "newPassword"
+    response = Client().post(
+        "/graphql/",
+        data=json.dumps(
+            {
+                "query": f"""
+                mutation FirstPassword($value: String!, $code: String) {{
+                  {field}({argument}: $value, otpCode: $code) {{ success errorCode }}
+                }}
+            """,
+                "variables": {"value": "FirstPass123!", "code": code},
+            }
+        ),
+        content_type="application/json",
+        HTTP_AUTHORIZATION="Bearer " + authenticated_user["access_token"],
+    )
+    body = response.json()
+    assert "errors" not in body
+    assert body["data"][field] == {"success": False, "errorCode": expected}
+    user.refresh_from_db()
+    assert not user.has_usable_password()
+    assert redis.get(key) == (None if expected == "OTP_EXPIRED" else b"123456")
