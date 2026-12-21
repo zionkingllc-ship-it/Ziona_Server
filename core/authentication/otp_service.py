@@ -222,7 +222,23 @@ class OTPService:
                     code="INVALID_OTP",
                 )
 
-            redis_conn.delete(redis_key)
+            # A concurrent request may have consumed or replaced the code since GET.
+            consumed = redis_conn.eval(
+                """
+                if redis.call("GET", KEYS[1]) == ARGV[1] then
+                    return redis.call("DEL", KEYS[1])
+                end
+                return 0
+                """,
+                1,
+                redis_key,
+                stored_otp,
+            )
+            if not consumed:
+                raise AuthenticationError(
+                    "Verification code has expired. Please request a new one.",
+                    code="OTP_EXPIRED",
+                )
             return True
 
         except AuthenticationError:

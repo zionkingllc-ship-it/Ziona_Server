@@ -183,3 +183,17 @@ def test_share_fallback_identity_matches_each_mobile_build(settings):
         # Production inherits the base setting; staging explicitly overrides it.
         store_url = _env_value(service, "ANDROID_PLAY_STORE_URL") or settings.ANDROID_PLAY_STORE_URL
         assert store_url == ("https://play.google.com/store/apps/details?id=" + package)
+
+
+def test_both_render_apis_require_password_otp(settings):
+    import yaml
+
+    blueprint = yaml.safe_load((settings.BASE_DIR / "render.yaml").read_text(encoding="utf-8"))
+    services = {service["name"]: service for service in blueprint["services"]}
+    for name in ("ziona-api-staging", "ziona-api-prod"):
+        values = [
+            item.get("value")
+            for item in services[name]["envVars"]
+            if item.get("key") == "AUTH_CHANGE_PASSWORD_REQUIRES_OTP"
+        ]
+        assert values == ["true"], name

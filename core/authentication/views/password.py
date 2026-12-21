@@ -34,7 +34,7 @@ class ChangePasswordView(BaseAuthView):
 
     POST /api/auth/change-password
     Headers: Authorization: Bearer <access_token>
-    Body: { currentPassword, newPassword, signOutOtherDevices? }
+    Body: { currentPassword?, newPassword, otpCode?, signOutOtherDevices? }
     """
 
     def post(self, request: HttpRequest) -> JsonResponse:
@@ -46,13 +46,17 @@ class ChangePasswordView(BaseAuthView):
         data = _parse_json_body(request)
         current_password = data.get("currentPassword") or data.get("current_password") or ""
         new_password = data.get("newPassword") or data.get("new_password") or ""
+        otp_code = data.get("otpCode") or data.get("otp_code") or None
         sign_out_other_devices = bool(
             data.get("signOutOtherDevices") or data.get("sign_out_other_devices")
         )
 
-        if not current_password or not new_password:
+        # Only the new password is mandatory here: OAuth-only accounts (no
+        # current password) must be able to set their first password. The service
+        # enforces the current password when the account actually has one.
+        if not new_password:
             return error_response(
-                message="Current password and new password are required",
+                message="New password is required",
                 code="MISSING_FIELDS",
             )
 
@@ -100,6 +104,7 @@ class ChangePasswordView(BaseAuthView):
                 sign_out_other_devices=sign_out_other_devices,
                 current_jti=current_jti,
                 ip_address=_get_client_ip(request),
+                otp_code=otp_code,
             )
             return success_response(
                 data={

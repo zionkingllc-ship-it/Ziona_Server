@@ -37,6 +37,37 @@ def oauth_user(db):
 class TestAddPassword:
     """Tests for PasswordService.add_password."""
 
+    @pytest.fixture(autouse=True)
+    def _legacy_policy(self, settings):
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
+
+    @patch("core.shared.tasks.email_tasks.queue_email_delivery")
+    def test_first_password_verifies_and_consumes_code(self, mock_queue, oauth_user, settings):
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        uid = str(oauth_user.id)
+        password = "FirstPass123!"  # pragma: allowlist secret
+        PasswordService.request_password_change_otp(uid)
+        otp = get_redis_connection("default").get(f"otp:password_change:{uid}").decode()
+        wrong = "1" + otp[1:] if otp.startswith("0") else "0" + otp[1:]
+        for code, expected in [(None, "OTP_REQUIRED"), (wrong, "INVALID_OTP")]:
+            with pytest.raises(AuthenticationError) as exc:
+                PasswordService.add_password(uid, password, otp_code=code)
+            assert exc.value.code == expected
+            oauth_user.refresh_from_db()
+            assert not oauth_user.has_usable_password()
+
+        with patch("core.authentication.tokens.TokenService.revoke_all_user_tokens") as revoke:
+            PasswordService.add_password(uid, password, otp_code=otp)
+            revoke.assert_called_once_with(uid)
+
+        with pytest.raises(AuthenticationError) as exc:
+            PasswordService.change_password(uid, password, "OtherPass456!", otp_code=otp)
+        assert exc.value.code == "OTP_EXPIRED"
+        oauth_user.refresh_from_db()
+        assert oauth_user.check_password(password)
+
     def test_oauth_user_can_add_password(self, oauth_user):
         result = PasswordService.add_password(str(oauth_user.id), "NewPass123!")
         assert "user" in result
@@ -71,6 +102,12 @@ class TestAddPassword:
 class TestChangePassword:
     """Tests for PasswordService.change_password."""
 
+    @pytest.fixture(autouse=True)
+    def _default_no_otp(self, settings):
+        # Existing cases assume the OTP step is off; individual tests that need
+        # it opt in by setting the flag True.
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
+
     def test_change_password_success(self, email_user):
         result = PasswordService.change_password(
             user_id=str(email_user.id),
@@ -82,6 +119,28 @@ class TestChangePassword:
 
         email_user.refresh_from_db()
         assert email_user.check_password("NewPass456!") is True
+
+    def test_oauth_user_can_set_first_password_without_current(self, oauth_user):
+        """Google/OAuth users (no password) can set a first password without a
+        current password."""
+        result = PasswordService.change_password(
+            user_id=str(oauth_user.id),
+            current_password="",
+            new_password="FirstPass123!",
+        )
+        assert result["message"] == "Password changed successfully."
+        oauth_user.refresh_from_db()
+        assert oauth_user.check_password("FirstPass123!") is True
+
+    def test_oauth_user_change_requires_otp_when_flag_enabled(self, settings, oauth_user):
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        with pytest.raises(AuthenticationError) as exc_info:
+            PasswordService.change_password(
+                user_id=str(oauth_user.id),
+                current_password="",
+                new_password="FirstPass123!",
+            )
+        assert exc_info.value.code == "OTP_REQUIRED"
 
     def test_optional_otp_is_ignored_when_flag_disabled(self, settings, email_user):
         settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
@@ -96,6 +155,46 @@ class TestChangePassword:
         assert result["message"] == "Password changed successfully."
         email_user.refresh_from_db()
         assert email_user.check_password("NewPass456!") is True
+
+    def test_missing_current_password_preserves_otp(self, settings, email_user):
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        redis = get_redis_connection("default")
+        key = f"otp:password_change:{email_user.id}"
+        redis.setex(key, 60, "123456")
+        with pytest.raises(AuthenticationError) as exc:
+            PasswordService.change_password(
+                str(email_user.id), "", "NewPass456!", otp_code="123456"
+            )
+        assert exc.value.code == "CURRENT_PASSWORD_INCORRECT"
+        assert redis.get(key) == b"123456"
+
+    def test_replaced_code_is_preserved_during_verification(self, settings, email_user):
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        redis = get_redis_connection("default")
+        key = f"otp:password_change:{email_user.id}"
+        redis.setex(key, 60, "123456")
+        original_get = redis.get
+
+        def replace_after_read(name):
+            value = original_get(name)
+            if name == key:
+                redis.setex(key, 60, "654321")
+            return value
+
+        with patch("django_redis.get_redis_connection", return_value=redis), patch.object(
+            redis, "get", side_effect=replace_after_read
+        ), pytest.raises(AuthenticationError) as exc:
+            PasswordService.change_password(
+                str(email_user.id), "OldPass123!", "NewPass456!", otp_code="123456"
+            )
+        assert exc.value.code == "OTP_EXPIRED"
+        assert redis.get(key) == b"654321"
+        email_user.refresh_from_db()
+        assert email_user.check_password("OldPass123!")
 
     def test_wrong_current_password_fails(self, email_user):
         with pytest.raises(AuthenticationError) as exc_info:
@@ -259,6 +358,10 @@ class TestChangePassword:
 class TestOAuthToPasswordFlow:
     """Integration test: OAuth user adds password then uses it."""
 
+    @pytest.fixture(autouse=True)
+    def _default_no_otp(self, settings):
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
+
     def test_full_flow(self, oauth_user):
         assert oauth_user.has_usable_password() is False
 
@@ -297,3 +400,72 @@ class TestPasswordResetRequest:
 
         assert result is True
         mock_send.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["add", "change"])
+@pytest.mark.parametrize(
+    ("candidate", "error"),
+    [
+        ("a" * 5 + "1!", "PASSWORD_LENGTH_INVALID"),
+        ("a" * 6 + "1!", None),
+        ("a" * 18 + "1!", None),
+        ("a" * 19 + "1!", "PASSWORD_LENGTH_INVALID"),
+        ("1" * 7 + "!", "PASSWORD_NO_LETTER"),
+        ("a" * 7 + "!", "PASSWORD_NO_NUMBER"),
+        ("a" * 7 + "1", "PASSWORD_NO_SPECIAL"),
+    ],
+)
+def test_password_policy_boundaries(operation, candidate, error, oauth_user, email_user, settings):
+    from django_redis import get_redis_connection
+
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+    user = oauth_user if operation == "add" else email_user
+    uid = str(user.id)
+    original_hash = user.password
+    redis = get_redis_connection("default")
+    key = f"otp:password_change:{uid}"
+    code = "012345"
+    redis.setex(key, 600, code)
+
+    def submit():
+        if operation == "add":
+            return PasswordService.add_password(uid, candidate, otp_code=code)
+        return PasswordService.change_password(uid, "OldPass123!", candidate, otp_code=code)
+
+    with patch("core.authentication.tokens.TokenService.revoke_all_user_tokens") as revoke:
+        if error:
+            with pytest.raises(AuthenticationError) as exc:
+                submit()
+            assert exc.value.code == error
+            user.refresh_from_db()
+            assert user.password == original_hash
+            assert redis.get(key) == code.encode()
+            revoke.assert_not_called()
+        else:
+            submit()
+            user.refresh_from_db()
+            assert user.check_password(candidate)
+            assert redis.get(key) is None
+            revoke.assert_called_once_with(uid)
+
+
+@pytest.mark.parametrize("attempts", [4, 5, 6])
+def test_password_otp_attempt_limit(attempts, settings, oauth_user):
+    from django_redis import get_redis_connection
+
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+    redis = get_redis_connection("default")
+    uid = str(oauth_user.id)
+    key = f"otp:password_change:{uid}"
+    redis.setex(key, 600, "012345")
+    redis.setex(f"otp_attempts:password_change:{oauth_user.email}", 600, str(attempts))
+    if attempts < 5:
+        PasswordService.add_password(uid, "FirstPass123!", otp_code="012345")
+        assert redis.get(key) is None
+    else:
+        with pytest.raises(AuthenticationError) as exc:
+            PasswordService.add_password(uid, "FirstPass123!", otp_code="012345")
+        assert exc.value.code == "MAX_ATTEMPTS_REACHED"
+        oauth_user.refresh_from_db()
+        assert not oauth_user.has_usable_password()
+        assert redis.get(key) == b"012345"

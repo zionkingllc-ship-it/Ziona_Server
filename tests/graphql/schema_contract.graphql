@@ -548,6 +548,7 @@ type AuthenticatedUserType {
   displayName: String!
   email: String!
   fullName: String!
+  hasPassword: Boolean!
   id: String!
   isEarlySupporter: Boolean!
   isEmailVerified: Boolean!
@@ -1430,7 +1431,7 @@ type Mutation {
   """
   Add password to OAuth-only account. Allows Google sign-in users to also login with password. Only works if user doesn't already have password.
   """
-  addPassword(password: String!): AddPasswordPayload!
+  addPassword(otpCode: String = null, password: String!): AddPasswordPayload!
 
   """Activate a circle."""
   adminActivateCircle(circleId: String!): AdminCirclePayload!
@@ -1501,9 +1502,9 @@ type Mutation {
   cancelSubscription(subscriptionId: String = null): CancelPayload!
 
   """
-  Change password for authenticated user. Requires current password. Can optionally sign out all other devices.
+  Change password for authenticated user. Verify by email and sign out all devices.
   """
-  changePassword(currentPassword: String!, newPassword: String!, otpCode: String = null, signOutOtherDevices: Boolean! = false): ChangePasswordPayload!
+  changePassword(currentPassword: String = null, newPassword: String!, otpCode: String = null, signOutOtherDevices: Boolean! = false): ChangePasswordPayload!
 
   """Check if a username is available"""
   checkUsernameAvailability(username: String!): UsernameCheckResult!
