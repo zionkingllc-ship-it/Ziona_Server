@@ -295,6 +295,47 @@ class TestChangePasswordEndpoint:
         assert body["success"] is False
         assert body["error"]["code"] == "CURRENT_PASSWORD_INCORRECT"
 
+    @pytest.mark.parametrize("otp_field", ["otpCode", "otp_code"])
+    def test_rest_first_password_requires_valid_email_code(
+        self, api_client, authenticated_user, settings, otp_field
+    ):
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        user = authenticated_user["user"]
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+        redis = get_redis_connection("default")
+        key = f"otp:password_change:{user.id}"
+        redis.setex(key, 600, "001234")
+        from secrets import token_hex
+
+        payload = {"newPassword": token_hex(6) + "A1!"}
+
+        def submit():
+            return api_client.post(
+                "/api/auth/change-password",
+                data=json.dumps(payload),
+                content_type="application/json",
+                HTTP_AUTHORIZATION="Bearer " + authenticated_user["access_token"],
+            )
+
+        for code, error in [(None, "OTP_REQUIRED"), ("991234", "INVALID_OTP")]:
+            payload[otp_field] = code
+            response = submit()
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == error
+            user.refresh_from_db()
+            assert not user.has_usable_password()
+            assert redis.get(key) == b"001234"
+
+        payload[otp_field] = "001234"
+        assert submit().status_code == 200
+        assert redis.get(key) is None
+        user.refresh_from_db()
+        assert user.check_password(payload["newPassword"])
+        assert submit().status_code == 401
+
 
 class TestSuggestUsernamesEndpoint:
     """Test POST /api/auth/suggest-usernames."""
