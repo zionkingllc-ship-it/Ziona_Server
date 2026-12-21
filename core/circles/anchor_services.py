@@ -95,6 +95,12 @@ def invalidate_active_anchor_cache(circle_id: str) -> None:
     cache.delete(f"active_anchor:{circle_id}")
 
 
+def _anchor_cutoff(max_age_days: int | None = None):
+    """Callers may narrow the five-day display window but cannot extend it."""
+    days = 5 if max_age_days is None else min(max_age_days, 5)
+    return timezone.now() - timedelta(days=days)
+
+
 def get_anchor_by_date(circle_id: str, date, viewer_id: str | None = None) -> Anchor | None:
     """Get anchor that was active on a specific date."""
     if viewer_id and EngagementCache.is_circle_content_hidden(viewer_id, "circle", circle_id):
@@ -103,6 +109,7 @@ def get_anchor_by_date(circle_id: str, date, viewer_id: str | None = None) -> An
     queryset = Anchor.objects.filter(
         circle_id=circle_id,
         anchor_status__in=["posted", "expired"],
+        expires_at__gte=_anchor_cutoff(),
         published_at__date=date,
         deleted_at__isnull=True,
     ).select_related("created_by", "circle")
@@ -126,6 +133,7 @@ def get_anchor_by_id(anchor_id: str, viewer_id: str | None = None) -> Anchor:
 
     queryset = Anchor.objects.select_related("created_by", "circle").filter(
         id=anchor_id,
+        expires_at__gte=_anchor_cutoff(),
         anchor_status__in=["posted", "expired"],
         deleted_at__isnull=True,
     )
@@ -177,9 +185,7 @@ def get_anchor_history(
     if not include_active:
         queryset = queryset.filter(expires_at__lte=timezone.now())
 
-    if max_age_days is not None:
-        cutoff = timezone.now() - timedelta(days=max_age_days)
-        queryset = queryset.filter(expires_at__gte=cutoff)
+    queryset = queryset.filter(expires_at__gte=_anchor_cutoff(max_age_days))
 
     if cursor:
         queryset = queryset.filter(published_at__lt=cursor)

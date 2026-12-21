@@ -247,7 +247,28 @@ class PasswordService:
         }
 
     @staticmethod
-    def add_password(user_id: str, password: str) -> dict[str, Any]:
+    def _save_verified_password(user: User, new_password: str, otp_code: str | None) -> int:
+        """Apply the same OTP and session policy to first and subsequent passwords."""
+        from django.core.cache import cache
+
+        validate_password(new_password)
+        if settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP:
+            if not otp_code:
+                raise AuthenticationError(
+                    "Verification code is required to change your password.",
+                    code="OTP_REQUIRED",
+                )
+            OTPService.verify_password_change_otp(user, otp_code)
+
+        user.set_password(new_password)
+        user.save(update_fields=["password", "updated_at"])
+
+        revoked = TokenService.revoke_all_user_tokens(str(user.id))
+        cache.delete(f"user_me_data_{user.id}")
+        return revoked
+
+    @staticmethod
+    def add_password(user_id: str, password: str, otp_code: str | None = None) -> dict[str, Any]:
         """Add a password for an OAuth user who doesn't have one.
 
         Enables email+password login alongside OAuth.
@@ -257,7 +278,7 @@ class PasswordService:
             password: New password (8-20 chars, 1 letter, 1 number, 1 special).
 
         Returns:
-            Dict with success=True and user.
+            Dict with the updated user.
 
         Raises:
             AuthenticationError: If user already has a password or
@@ -277,13 +298,7 @@ class PasswordService:
                 code="PASSWORD_ALREADY_EXISTS",
             )
 
-        validate_password(password)
-        user.set_password(password)
-        user.save(update_fields=["password", "updated_at"])
-
-        from django.core.cache import cache
-
-        cache.delete(f"user_me_data_{user.id}")
+        PasswordService._save_verified_password(user, password, otp_code)
 
         log_security_event(
             "auth.password_added",
@@ -334,32 +349,15 @@ class PasswordService:
                 code="USER_NOT_FOUND",
             ) from None
 
-        if user.has_usable_password():
-            # Password-based account: the current password must be supplied and
-            # must match.
-            if not current_password or not user.check_password(current_password):
-                raise AuthenticationError(
-                    "Current password is incorrect.",
-                    code="CURRENT_PASSWORD_INCORRECT",
-                )
-        # OAuth-only account (e.g. Google sign-in) with no password yet: skip the
-        # current-password check so the user can set their first password here.
+        if user.has_usable_password() and (
+            not current_password or not user.check_password(current_password)
+        ):
+            raise AuthenticationError(
+                "Current password is incorrect.",
+                code="CURRENT_PASSWORD_INCORRECT",
+            )
 
-        validate_password(new_password)
-
-        requires_otp = getattr(settings, "AUTH_CHANGE_PASSWORD_REQUIRES_OTP", False)
-        if requires_otp:
-            if not otp_code:
-                raise AuthenticationError(
-                    "Verification code is required to change your password.",
-                    code="OTP_REQUIRED",
-                )
-            OTPService.verify_password_change_otp(user, otp_code)
-
-        user.set_password(new_password)
-        user.save(update_fields=["password", "updated_at"])
-
-        signed_out_devices = TokenService.revoke_all_user_tokens(str(user.id))
+        signed_out_devices = PasswordService._save_verified_password(user, new_password, otp_code)
         event_name = "auth.password_changed_sessions_revoked"
 
         log_security_event(

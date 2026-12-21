@@ -18,6 +18,7 @@ from core.circles.anchor_services import (
     create_anchor,
     get_active_anchor,
     get_anchor_by_date,
+    get_anchor_by_id,
     get_anchor_history,
     invalidate_active_anchor_cache,
 )
@@ -171,6 +172,27 @@ class TestAnchorHistory(TestCase):
         )
         self.assertIsNotNone(by_date)
         self.assertEqual(by_date.id, expired.id)
+        self.assertEqual(get_anchor_by_id(str(expired.id)).id, expired.id)
+
+    def test_expired_anchor_hidden_before_purge(self):
+        now = timezone.now()
+        old = Anchor.objects.create(
+            circle=self.circle,
+            created_by=self.admin,
+            anchor_type="bible_verse",
+            title="Outside display window",
+            scripture_book="Psalms",
+            anchor_status="expired",
+            published_at=now - timedelta(days=7),
+            expires_at=now - timedelta(days=6),
+        )
+        circle_id = str(self.circle.id)
+        for days in (None, 5, 30):
+            self.assertNotIn(old, get_anchor_history(circle_id, max_age_days=days))
+        self.assertIsNone(get_anchor_by_date(circle_id, old.published_at.date()))
+        with self.assertRaises(ZionaError) as exc:
+            get_anchor_by_id(str(old.id))
+        self.assertEqual(exc.exception.code, "ANCHOR_NOT_FOUND")
 
 
 @pytest.mark.django_db

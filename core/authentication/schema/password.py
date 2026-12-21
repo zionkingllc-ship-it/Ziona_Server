@@ -29,6 +29,7 @@ class PasswordMutations:
         self,
         info: strawberry.types.Info,
         password: str,
+        otp_code: str | None = None,
     ) -> AddPasswordPayload:
         """
         Add a password to an account created via OAuth (like Google).
@@ -38,6 +39,7 @@ class PasswordMutations:
 
         **Authentication:** Required
         **Parameters:**
+        - otp_code: Code from requestPasswordChangeOtp when verification is enabled
         - password (String, required) - The new secure password to link to the account
         **Returns:** AddPasswordPayload indicating success and updated user data
         **Errors:** UNAUTHENTICATED, PASSWORD_ALREADY_SET, WEAK_PASSWORD
@@ -55,7 +57,7 @@ class PasswordMutations:
             )
 
         try:
-            result = AuthService.add_password(user_id=user_id, password=password)
+            result = AuthService.add_password(user_id=user_id, password=password, otp_code=otp_code)
             return AddPasswordPayload(
                 success=True,
                 message="Password added successfully. You can now login with email and password.",
@@ -69,13 +71,13 @@ class PasswordMutations:
             )
 
     @strawberry.mutation(
-        description="Change password for authenticated user. Requires current password. Can optionally sign out all other devices."
+        description="Change password for authenticated user. Verify by email and sign out all devices."
     )
     def change_password(
         self,
         info: strawberry.types.Info,
-        current_password: str,
         new_password: str,
+        current_password: str | None = None,
         sign_out_other_devices: bool = False,
         otp_code: str | None = None,
     ) -> ChangePasswordPayload:
@@ -87,7 +89,8 @@ class PasswordMutations:
 
         **Authentication:** Required
         **Parameters:**
-        - current_password (String, required) - The user's current password
+        - current_password (String, required for existing passwords) - The user's current password
+        - otp_code: Code from requestPasswordChangeOtp when verification is enabled
         - new_password (String, required) - The new password
         - sign_out_other_devices (Boolean, optional) - Deprecated compatibility flag
         **Returns:** ChangePasswordPayload with success status and count of devices signed out
@@ -145,7 +148,7 @@ class PasswordMutations:
             request = info.context.request
             result = AuthService.change_password(
                 user_id=user_id,
-                current_password=current_password,
+                current_password=current_password or "",
                 new_password=new_password,
                 sign_out_other_devices=sign_out_other_devices,
                 current_jti=current_jti,

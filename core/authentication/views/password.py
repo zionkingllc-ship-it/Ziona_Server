@@ -34,7 +34,7 @@ class ChangePasswordView(BaseAuthView):
 
     POST /api/auth/change-password
     Headers: Authorization: Bearer <access_token>
-    Body: { currentPassword, newPassword, signOutOtherDevices? }
+    Body: { currentPassword?, newPassword, otpCode?, signOutOtherDevices? }
     """
 
     def post(self, request: HttpRequest) -> JsonResponse:

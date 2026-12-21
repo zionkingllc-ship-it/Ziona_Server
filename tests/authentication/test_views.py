@@ -224,9 +224,15 @@ class TestChangePasswordEndpoint:
         # the current-password behavior.
         settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = False
 
-    def test_change_password_success(self, api_client: Client, authenticated_user):
-        """Authenticated users can change password through REST."""
+    def test_change_password_success(self, api_client: Client, authenticated_user, settings):
+        """Authenticated users can change password through REST with OTP enabled."""
+        from django_redis import get_redis_connection
+
+        settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
+        uid = authenticated_user["user"].id
+        get_redis_connection("default").setex(f"otp:password_change:{uid}", 60, "456321")
         payload = {
+            "otpCode": "456321",
             "currentPassword": "TestPass123!",  # pragma: allowlist secret
             "newPassword": "NewPass456!",  # pragma: allowlist secret
         }

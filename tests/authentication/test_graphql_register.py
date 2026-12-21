@@ -521,7 +521,11 @@ def test_graphql_finalize_username_uses_auth_service_and_exposes_flag():
 
 
 @pytest.mark.django_db
-def test_graphql_add_password_uses_auth_service_flow():
+@pytest.mark.parametrize("field", ["addPassword", "changePassword"])
+def test_graphql_add_password_uses_auth_service_flow(settings, field):
+    from django_redis import get_redis_connection
+
+    settings.AUTH_CHANGE_PASSWORD_REQUIRES_OTP = True
     user = User.objects.create(
         email="graphql-oauth@example.com",
         username="graphqloauth",
@@ -533,24 +537,23 @@ def test_graphql_add_password_uses_auth_service_flow():
 
     access_token = TokenService.generate_access_token(str(user.id), user.role)
     client = Client()
-
+    otp = "681043"
+    get_redis_connection("default").setex(f"otp:password_change:{user.id}", 60, otp)
+    argument = "password" if field == "addPassword" else "newPassword"
+    extra = "user { email hasPassword }" if field == "addPassword" else "signedOutDevices"
     response = client.post(
         "/graphql/",
         data=json.dumps(
             {
-                "query": """
-                    mutation AddPassword($password: String!) {
-                      addPassword(password: $password) {
-                        success
-                        message
-                        errorCode
-                        user {
-                          email
-                        }
-                      }
-                    }
+                "query": f"""
+                    mutation AddPassword($password: String!, $otp: String!) {{
+                      {field}({argument}: $password, otpCode: $otp) {{
+                        success message errorCode {extra}
+                      }}
+                    }}
                 """,
                 "variables": {
+                    "otp": otp,
                     "password": "FreshSecureP@ss1",  # pragma: allowlist secret
                 },
             }
@@ -562,10 +565,11 @@ def test_graphql_add_password_uses_auth_service_flow():
     payload = response.json()
 
     assert "errors" not in payload
-    result = payload["data"]["addPassword"]
+    result = payload["data"][field]
     assert result["success"] is True
     assert result["errorCode"] is None
-    assert result["user"]["email"] == user.email
+    if field == "addPassword":
+        assert result["user"] == {"email": user.email, "hasPassword": True}
 
     user.refresh_from_db()
     assert user.check_password("FreshSecureP@ss1") is True

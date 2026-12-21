@@ -505,11 +505,11 @@ class AuthService:
             raise AuthenticationError(exc.message, code=exc.code) from exc
 
     @staticmethod
-    def add_password(user_id: str, password: str) -> dict[str, Any]:
+    def add_password(user_id: str, password: str, otp_code: str | None = None) -> dict[str, Any]:
         """Add a password to an authenticated OAuth-style account."""
         from core.authentication.password_service import PasswordService
 
-        return PasswordService.add_password(user_id=user_id, password=password)
+        return PasswordService.add_password(user_id=user_id, password=password, otp_code=otp_code)
 
     @staticmethod
     def change_password(
